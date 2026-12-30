@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type MouseEvent } from "react";
 
 type Screen = "menu" | "garage" | "stats" | "playing" | "paused" | "gameover";
-type ItemKind = "coin" | "car" | "barrier" | "boost";
+type ItemKind = "coin" | "obstacle" | "boost";
+type ObstacleStyle = "barrier" | "spikes" | "crates" | "energy";
 type RoadItem = {
   id: number;
   lane: number;
   y: number;
   kind: ItemKind;
   color: string;
+  style?: ObstacleStyle;
   collected?: boolean;
 };
 type World = {
@@ -21,6 +23,7 @@ type World = {
   nextId: number;
   ended: boolean;
   boostUntil: number;
+  steerVisual: number;
 };
 type Hud = { distance: number; coins: number; speed: number; boosted: boolean };
 type RunSummary = { distance: number; coins: number; bonus: number; best: number };
@@ -41,7 +44,10 @@ const CARS: CarDefinition[] = [
   { id: "inferno", name: "INFERNO", color: "#ff5b73", glow: "#ff3158", price: 500, handling: 1.9, description: "Výkonný červený speciál." },
 ];
 
-const PLAYER_Y = 0.78;
+const PLAYER_Y = 0.75;
+const START_SPEED_KMH = 225;
+const MAX_SPEED_KMH = 420;
+const ACCELERATION_KMH_PER_SECOND = 4.2;
 const STORAGE = {
   coins: "neonDriveCoins",
   cars: "neonDriveCars",
@@ -85,47 +91,54 @@ function makeWorld(): World {
     distance: 0,
     runCoins: 0,
     elapsed: 0,
-    spawnTimer: 0.45,
-    roadOffset: 0,
+    spawnTimer: 0.5,
+    roadOffset: Math.random(),
     nextId: 1,
     ended: false,
     boostUntil: 0,
+    steerVisual: 0,
   };
 }
 
+// Each wave is randomized, but at least one full lane is always left open.
+// This keeps every pattern fair and gives the player a clear route through it.
 function addWave(world: World) {
-  const lanes = [0, 1, 2].sort(() => Math.random() - 0.5);
-  const obstacleCount = world.elapsed > 14 && Math.random() < 0.34 ? 2 : 1;
-  const blocked = new Set(lanes.slice(0, obstacleCount));
-  const safeLanes = [0, 1, 2].filter(lane => !blocked.has(lane));
+  const shuffledLanes = [0, 1, 2].sort(() => Math.random() - 0.5);
+  const obstacleCount = world.elapsed > 12 && Math.random() < 0.38 ? 2 : 1;
+  const blockedLanes = shuffledLanes.slice(0, obstacleCount);
+  const safeLanes = [0, 1, 2].filter(lane => !blockedLanes.includes(lane));
+  const obstacleStyles: ObstacleStyle[] = ["barrier", "spikes", "crates", "energy"];
+  const obstacleColors = ["#ff477e", "#ff9b48", "#b36bff", "#45dcff"];
 
-  for (const lane of blocked) {
+  for (const lane of blockedLanes) {
+    const style = obstacleStyles[Math.floor(Math.random() * obstacleStyles.length)];
     world.items.push({
       id: world.nextId++,
       lane,
-      y: -0.08,
-      kind: Math.random() < 0.68 ? "car" : "barrier",
-      color: ["#ff476f", "#ffb84d", "#a879ff", "#58d8ff"][Math.floor(Math.random() * 4)],
+      y: -0.06,
+      kind: "obstacle",
+      style,
+      color: obstacleColors[Math.floor(Math.random() * obstacleColors.length)],
     });
   }
 
-  // Mince se objevují pouze v pruzích, které tato vlna nezablokovala.
+  // Coins are placed only on a lane that is not blocked by this wave.
   const coinLane = safeLanes[Math.floor(Math.random() * safeLanes.length)];
-  const coinCount = Math.random() < 0.4 ? 4 : 3;
+  const coinCount = 3 + Math.floor(Math.random() * 3);
   for (let i = 0; i < coinCount; i++) {
-    world.items.push({ id: world.nextId++, lane: coinLane, y: -0.11 - i * 0.075, kind: "coin", color: "#ffd45a" });
+    world.items.push({ id: world.nextId++, lane: coinLane, y: -0.12 - i * 0.078, kind: "coin", color: "#ffd45a" });
   }
 
-  if (safeLanes.length > 1 && Math.random() < 0.22) {
-    const secondLane = safeLanes.find(lane => lane !== coinLane);
-    if (secondLane !== undefined) {
-      world.items.push({ id: world.nextId++, lane: secondLane, y: -0.3, kind: "coin", color: "#ffd45a" });
+  if (safeLanes.length > 1 && Math.random() < 0.2) {
+    const extraLane = safeLanes.find(lane => lane !== coinLane);
+    if (extraLane !== undefined) {
+      world.items.push({ id: world.nextId++, lane: extraLane, y: -0.34, kind: "coin", color: "#ffd45a" });
     }
   }
 
-  if (world.elapsed > 5 && Math.random() < 0.13) {
+  if (world.elapsed > 6 && Math.random() < 0.12) {
     const boostLane = safeLanes.find(lane => lane !== coinLane) ?? safeLanes[0];
-    world.items.push({ id: world.nextId++, lane: boostLane, y: -0.42, kind: "boost", color: "#31e7ff" });
+    world.items.push({ id: world.nextId++, lane: boostLane, y: -0.5, kind: "boost", color: "#31e7ff" });
   }
 }
 
@@ -138,95 +151,199 @@ function roadPoint(lanePosition: number, normalizedY: number, width: number): nu
   return width / 2 + (lanePosition - 1) * (roadHalfAt(normalizedY, width) * 2 / 3);
 }
 
-function drawCar(ctx: CanvasRenderingContext2D, x: number, y: number, laneWidth: number, color: string, glow: string, player = false) {
-  const carW = laneWidth * (player ? 0.42 : 0.48);
-  const carH = carW * 1.42;
+function drawRearCar(ctx: CanvasRenderingContext2D, x: number, y: number, laneWidth: number, color: string, glow: string, steering: number) {
+  const carW = laneWidth * 0.70;
+  const carH = carW * 1.08;
   ctx.save();
   ctx.translate(x, y);
+  ctx.rotate(steering * 0.055);
 
-  // Soft ground shadow and neon aura.
-  ctx.globalAlpha = 0.6;
-  ctx.fillStyle = "#000000";
+  // Ground reflection and underbody neon.
+  const floorGlow = ctx.createRadialGradient(0, carH * 0.2, 1, 0, carH * 0.2, carW * 0.85);
+  floorGlow.addColorStop(0, `${glow}88`);
+  floorGlow.addColorStop(1, `${glow}00`);
+  ctx.fillStyle = floorGlow;
   ctx.beginPath();
-  ctx.ellipse(0, carH * 0.1, carW * 0.66, carH * 0.48, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, carH * 0.2, carW * 0.82, carH * 0.48, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.globalAlpha = 1;
 
+  // Rear tyres, visible outside the bodywork.
+  ctx.fillStyle = "#05070c";
+  ctx.strokeStyle = "rgba(140,210,255,.35)";
+  ctx.lineWidth = Math.max(1.5, carW * 0.018);
+  ctx.beginPath();
+  ctx.roundRect(-carW * 0.48, -carH * 0.02, carW * 0.17, carH * 0.58, carW * 0.055);
+  ctx.roundRect(carW * 0.31, -carH * 0.02, carW * 0.17, carH * 0.58, carW * 0.055);
+  ctx.fill();
+  ctx.stroke();
+
+  // Wide rear silhouette: the player sees the back of the car, not its roof.
+  const body = ctx.createLinearGradient(-carW * 0.4, -carH * 0.4, carW * 0.4, carH * 0.55);
+  body.addColorStop(0, "#f4fbff");
+  body.addColorStop(0.12, color);
+  body.addColorStop(0.55, "#202b42");
+  body.addColorStop(1, "#070b15");
   ctx.shadowColor = glow;
-  ctx.shadowBlur = player ? 24 : 14;
-  ctx.fillStyle = color;
+  ctx.shadowBlur = 25;
+  ctx.fillStyle = body;
+  ctx.strokeStyle = glow;
+  ctx.lineWidth = Math.max(2, carW * 0.025);
   ctx.beginPath();
-  ctx.moveTo(-carW * 0.33, -carH * 0.5);
-  ctx.quadraticCurveTo(-carW * 0.39, -carH * 0.4, -carW * 0.43, -carH * 0.16);
-  ctx.lineTo(-carW * 0.47, carH * 0.34);
-  ctx.quadraticCurveTo(-carW * 0.46, carH * 0.49, -carW * 0.29, carH * 0.5);
-  ctx.lineTo(carW * 0.29, carH * 0.5);
-  ctx.quadraticCurveTo(carW * 0.46, carH * 0.49, carW * 0.47, carH * 0.34);
-  ctx.lineTo(carW * 0.43, -carH * 0.16);
-  ctx.quadraticCurveTo(carW * 0.39, -carH * 0.4, carW * 0.33, -carH * 0.5);
+  ctx.moveTo(-carW * 0.23, -carH * 0.48);
+  ctx.quadraticCurveTo(0, -carH * 0.55, carW * 0.23, -carH * 0.48);
+  ctx.lineTo(carW * 0.37, -carH * 0.2);
+  ctx.lineTo(carW * 0.48, carH * 0.28);
+  ctx.quadraticCurveTo(carW * 0.49, carH * 0.48, carW * 0.34, carH * 0.52);
+  ctx.lineTo(-carW * 0.34, carH * 0.52);
+  ctx.quadraticCurveTo(-carW * 0.49, carH * 0.48, -carW * 0.48, carH * 0.28);
+  ctx.lineTo(-carW * 0.37, -carH * 0.2);
   ctx.closePath();
   ctx.fill();
-
+  ctx.stroke();
   ctx.shadowBlur = 0;
-  ctx.fillStyle = "#07101c";
+
+  // Rear glass and engine deck.
+  ctx.fillStyle = "#061321";
+  ctx.strokeStyle = "rgba(167,237,255,.78)";
+  ctx.lineWidth = Math.max(1.5, carW * 0.018);
   ctx.beginPath();
-  ctx.moveTo(-carW * 0.25, -carH * 0.23);
-  ctx.quadraticCurveTo(-carW * 0.2, -carH * 0.38, 0, -carH * 0.4);
-  ctx.quadraticCurveTo(carW * 0.2, -carH * 0.38, carW * 0.25, -carH * 0.23);
-  ctx.lineTo(carW * 0.2, carH * 0.04);
-  ctx.lineTo(-carW * 0.2, carH * 0.04);
+  ctx.moveTo(-carW * 0.27, -carH * 0.38);
+  ctx.quadraticCurveTo(0, -carH * 0.5, carW * 0.27, -carH * 0.38);
+  ctx.lineTo(carW * 0.34, -carH * 0.13);
+  ctx.lineTo(-carW * 0.34, -carH * 0.13);
   ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = "rgba(135,226,255,0.34)";
-  ctx.fillRect(-carW * 0.18, -carH * 0.2, carW * 0.36, carH * 0.06);
+  ctx.stroke();
+  const glassSheen = ctx.createLinearGradient(0, -carH * 0.48, 0, -carH * 0.14);
+  glassSheen.addColorStop(0, "rgba(110,235,255,.4)");
+  glassSheen.addColorStop(1, "rgba(40,100,170,.02)");
+  ctx.fillStyle = glassSheen;
+  ctx.fill();
 
-  ctx.fillStyle = "#101522";
-  ctx.fillRect(-carW * 0.5, -carH * 0.2, carW * 0.09, carH * 0.34);
-  ctx.fillRect(carW * 0.41, -carH * 0.2, carW * 0.09, carH * 0.34);
-  ctx.fillRect(-carW * 0.5, carH * 0.27, carW * 0.09, carH * 0.25);
-  ctx.fillRect(carW * 0.41, carH * 0.27, carW * 0.09, carH * 0.25);
+  ctx.fillStyle = "rgba(5,10,20,.78)";
+  ctx.beginPath();
+  ctx.roundRect(-carW * 0.36, -carH * 0.08, carW * 0.72, carH * 0.27, carW * 0.05);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,.16)";
+  ctx.stroke();
 
-  if (player) {
-    ctx.shadowColor = glow;
-    ctx.shadowBlur = 16;
-    ctx.fillStyle = "#eaffff";
-    ctx.fillRect(-carW * 0.31, -carH * 0.42, carW * 0.2, carH * 0.045);
-    ctx.fillRect(carW * 0.11, -carH * 0.42, carW * 0.2, carH * 0.045);
-    ctx.shadowBlur = 12;
-    ctx.fillStyle = "#ff406b";
-    ctx.fillRect(-carW * 0.32, carH * 0.39, carW * 0.2, carH * 0.05);
-    ctx.fillRect(carW * 0.12, carH * 0.39, carW * 0.2, carH * 0.05);
-  } else {
-    ctx.fillStyle = "#fff0c7";
-    ctx.fillRect(-carW * 0.31, carH * 0.38, carW * 0.2, carH * 0.05);
-    ctx.fillRect(carW * 0.11, carH * 0.38, carW * 0.2, carH * 0.05);
+  // Wide signature tail-light bar and bright corner lamps.
+  ctx.shadowColor = "#ff245d";
+  ctx.shadowBlur = 19;
+  ctx.fillStyle = "#ff174f";
+  ctx.beginPath();
+  ctx.roundRect(-carW * 0.39, carH * 0.2, carW * 0.78, carH * 0.075, carH * 0.035);
+  ctx.fill();
+  ctx.fillStyle = "#fff0f4";
+  ctx.fillRect(-carW * 0.37, carH * 0.22, carW * 0.12, carH * 0.025);
+  ctx.fillRect(carW * 0.25, carH * 0.22, carW * 0.12, carH * 0.025);
+  ctx.shadowBlur = 0;
+
+  // Rear diffuser, exhausts and lower bumper details.
+  ctx.fillStyle = "#050912";
+  ctx.beginPath();
+  ctx.moveTo(-carW * 0.38, carH * 0.31);
+  ctx.lineTo(carW * 0.38, carH * 0.31);
+  ctx.lineTo(carW * 0.31, carH * 0.49);
+  ctx.lineTo(-carW * 0.31, carH * 0.49);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = "#b9edff";
+  ctx.shadowColor = glow;
+  ctx.shadowBlur = 10;
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.ellipse(side * carW * 0.23, carH * 0.43, carW * 0.055, carH * 0.035, 0, 0, Math.PI * 2);
+    ctx.fill();
   }
   ctx.restore();
 }
 
-function drawBarrier(ctx: CanvasRenderingContext2D, x: number, y: number, laneWidth: number, color: string) {
-  const w = laneWidth * 0.76;
-  const h = Math.max(8, w * 0.31);
+function drawObstacle(ctx: CanvasRenderingContext2D, x: number, y: number, laneWidth: number, color: string, style: ObstacleStyle = "barrier") {
+  const w = laneWidth * 0.78;
+  const h = Math.max(9, w * (style === "crates" ? 0.48 : 0.29));
   ctx.save();
   ctx.translate(x, y);
   ctx.shadowColor = color;
-  ctx.shadowBlur = 18;
-  ctx.fillStyle = "#151a2a";
-  ctx.strokeStyle = color;
-  ctx.lineWidth = Math.max(2, w * 0.035);
-  ctx.beginPath();
-  ctx.roundRect(-w / 2, -h / 2, w, h, h * 0.18);
-  ctx.fill();
-  ctx.stroke();
-  ctx.shadowBlur = 0;
-  ctx.strokeStyle = "#fff2dc";
-  ctx.lineWidth = Math.max(2, w * 0.055);
-  for (let i = -2; i <= 2; i++) {
+  ctx.shadowBlur = 20;
+
+  if (style === "spikes") {
+    ctx.fillStyle = "#15101b";
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(2, w * 0.025);
     ctx.beginPath();
-    ctx.moveTo(i * w * 0.17, -h * 0.31);
-    ctx.lineTo(i * w * 0.17 - h * 0.28, h * 0.31);
+    ctx.roundRect(-w / 2, -h * 0.25, w, h * 0.72, h * 0.12);
+    ctx.fill();
     ctx.stroke();
+    ctx.fillStyle = color;
+    for (let i = 0; i < 7; i++) {
+      const sx = -w * 0.43 + i * w * 0.143;
+      ctx.beginPath();
+      ctx.moveTo(sx, h * 0.22);
+      ctx.lineTo(sx + w * 0.07, -h * 0.55);
+      ctx.lineTo(sx + w * 0.14, h * 0.22);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else if (style === "crates") {
+    const boxW = w * 0.29;
+    const boxH = h * 0.8;
+    for (let i = 0; i < 3; i++) {
+      const bx = (i - 1) * w * 0.32;
+      const by = i === 1 ? -h * 0.22 : 0;
+      ctx.fillStyle = "#121c2d";
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1.5, w * 0.02);
+      ctx.beginPath();
+      ctx.roundRect(bx - boxW / 2, by - boxH / 2, boxW, boxH, boxW * 0.08);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(255,255,255,.55)";
+      ctx.beginPath();
+      ctx.moveTo(bx - boxW * 0.3, by - boxH * 0.3);
+      ctx.lineTo(bx + boxW * 0.3, by + boxH * 0.3);
+      ctx.moveTo(bx + boxW * 0.3, by - boxH * 0.3);
+      ctx.lineTo(bx - boxW * 0.3, by + boxH * 0.3);
+      ctx.stroke();
+    }
+  } else if (style === "energy") {
+    ctx.fillStyle = "rgba(8,18,34,.92)";
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(2, w * 0.035);
+    ctx.beginPath();
+    ctx.roundRect(-w * 0.48, -h * 0.48, w * 0.96, h * 0.96, h * 0.15);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.85;
+    ctx.fillRect(-w * 0.42, -h * 0.08, w * 0.84, h * 0.16);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = "#f2fdff";
+    ctx.lineWidth = Math.max(1, w * 0.012);
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.36, -h * 0.29);
+    ctx.lineTo(w * 0.36, h * 0.29);
+    ctx.moveTo(w * 0.36, -h * 0.29);
+    ctx.lineTo(-w * 0.36, h * 0.29);
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = "#101a2b";
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(2, w * 0.03);
+    ctx.beginPath();
+    ctx.roundRect(-w / 2, -h / 2, w, h, h * 0.16);
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = "#fff2dc";
+    ctx.lineWidth = Math.max(2, w * 0.045);
+    for (let i = -2; i <= 2; i++) {
+      ctx.beginPath();
+      ctx.moveTo(i * w * 0.17, -h * 0.3);
+      ctx.lineTo(i * w * 0.17 - h * 0.28, h * 0.3);
+      ctx.stroke();
+    }
   }
+  ctx.shadowBlur = 0;
   ctx.restore();
 }
 
@@ -289,39 +406,50 @@ function drawBoost(ctx: CanvasRenderingContext2D, x: number, y: number, laneWidt
 function drawScene(ctx: CanvasRenderingContext2D, width: number, height: number, world: World, selectedCar: CarDefinition) {
   ctx.clearRect(0, 0, width, height);
   const bg = ctx.createLinearGradient(0, 0, 0, height);
-  bg.addColorStop(0, "#080a19");
-  bg.addColorStop(0.52, "#10102a");
-  bg.addColorStop(1, "#03040b");
+  bg.addColorStop(0, "#050713");
+  bg.addColorStop(0.38, "#17112f");
+  bg.addColorStop(0.72, "#080d1a");
+  bg.addColorStop(1, "#02040a");
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, width, height);
 
-  // Distant skyline.
-  const horizon = height * 0.16;
-  for (let i = 0; i < 22; i++) {
-    const bw = width / 22;
-    const bh = height * (0.055 + ((i * 37) % 9) * 0.012);
-    const bx = i * bw - 1;
-    ctx.fillStyle = i % 2 ? "#11152b" : "#17142f";
-    ctx.fillRect(bx, horizon - bh, bw - 2, bh);
-    ctx.fillStyle = i % 3 ? "rgba(0,224,255,0.24)" : "rgba(255,45,190,0.23)";
-    for (let wy = horizon - bh + 8; wy < horizon - 4; wy += 13) {
-      if ((Math.floor(wy) + i) % 3 !== 0) ctx.fillRect(bx + bw * 0.28, wy, 3, 5);
+  const horizon = height * 0.2;
+  const sunGlow = ctx.createRadialGradient(width / 2, horizon, 2, width / 2, horizon, width * 0.58);
+  sunGlow.addColorStop(0, "rgba(91,70,255,.45)");
+  sunGlow.addColorStop(0.28, "rgba(235,43,177,.13)");
+  sunGlow.addColorStop(1, "rgba(8,8,25,0)");
+  ctx.fillStyle = sunGlow;
+  ctx.fillRect(0, 0, width, height * 0.58);
+
+  // Distant skyline with varied towers, lit windows and animated sign strips.
+  for (let i = 0; i < 28; i++) {
+    const bw = width / 26;
+    const offset = (i % 2) * bw * 0.38;
+    const bh = height * (0.055 + (((i * 17) % 11) * 0.012));
+    const bx = i * bw - offset;
+    const base = horizon + height * 0.01;
+    ctx.fillStyle = i % 3 === 0 ? "#11152b" : i % 3 === 1 ? "#17132d" : "#0d1a2c";
+    ctx.fillRect(bx, base - bh, bw * 0.92, bh);
+    ctx.fillStyle = i % 2 ? "rgba(0,224,255,.32)" : "rgba(255,48,190,.3)";
+    ctx.fillRect(bx + bw * 0.18, base - bh + 5, Math.max(2, bw * 0.08), bh - 10);
+    for (let wy = base - bh + 9; wy < base - 5; wy += Math.max(8, height * 0.018)) {
+      for (let wx = bx + bw * 0.34; wx < bx + bw * 0.82; wx += Math.max(6, bw * 0.28)) {
+        if (((Math.floor(wy / 5) + i * 3 + Math.floor(wx)) % 4) !== 0) {
+          ctx.fillStyle = (i + Math.floor(wy)) % 3 === 0 ? "rgba(255,194,111,.5)" : "rgba(99,224,255,.44)";
+          ctx.fillRect(wx, wy, Math.max(2, bw * 0.075), Math.max(2, height * 0.007));
+        }
+      }
     }
   }
 
-  const horizonGlow = ctx.createRadialGradient(width / 2, horizon, 4, width / 2, horizon, width * 0.55);
-  horizonGlow.addColorStop(0, "rgba(95,48,210,0.3)");
-  horizonGlow.addColorStop(1, "rgba(95,48,210,0)");
-  ctx.fillStyle = horizonGlow;
-  ctx.fillRect(0, 0, width, height * 0.48);
-
-  const topY = height * 0.12;
-  const bottomY = height * 1.03;
-  const topHalf = width * 0.145;
-  const bottomHalf = width * 0.435;
+  // Perspective road bed.
+  const topY = height * 0.17;
+  const bottomY = height * 1.06;
+  const topHalf = width * 0.13;
+  const bottomHalf = width * 0.47;
   const road = ctx.createLinearGradient(0, topY, 0, bottomY);
-  road.addColorStop(0, "#151a2a");
-  road.addColorStop(0.58, "#101522");
+  road.addColorStop(0, "#171c31");
+  road.addColorStop(0.45, "#10192a");
   road.addColorStop(1, "#080d17");
   ctx.beginPath();
   ctx.moveTo(width / 2 - topHalf, topY);
@@ -332,33 +460,44 @@ function drawScene(ctx: CanvasRenderingContext2D, width: number, height: number,
   ctx.fillStyle = road;
   ctx.fill();
 
-  // Neon road shoulders.
+  // Asphalt highlights, subtle perspective grooves and neon road shoulders.
+  const roadSheen = ctx.createLinearGradient(width / 2 - bottomHalf, 0, width / 2 + bottomHalf, 0);
+  roadSheen.addColorStop(0, "rgba(0,220,255,.03)");
+  roadSheen.addColorStop(0.5, "rgba(180,190,255,.06)");
+  roadSheen.addColorStop(1, "rgba(255,45,190,.03)");
+  ctx.fillStyle = roadSheen;
+  ctx.fill();
+
   ctx.save();
-  ctx.shadowBlur = 19;
+  ctx.shadowBlur = 24;
   ctx.shadowColor = "#00dfff";
-  ctx.strokeStyle = "rgba(0,220,255,0.85)";
-  ctx.lineWidth = Math.max(2, width * 0.003);
+  ctx.strokeStyle = "rgba(0,226,255,.92)";
+  ctx.lineWidth = Math.max(2, width * 0.0035);
   ctx.beginPath();
   ctx.moveTo(width / 2 - topHalf, topY);
   ctx.lineTo(width / 2 - bottomHalf, bottomY);
+  ctx.stroke();
+  ctx.shadowColor = "#ff35c9";
+  ctx.strokeStyle = "rgba(255,53,201,.88)";
+  ctx.beginPath();
   ctx.moveTo(width / 2 + topHalf, topY);
   ctx.lineTo(width / 2 + bottomHalf, bottomY);
   ctx.stroke();
   ctx.restore();
 
-  // Three-lane road markings; their dash spacing animates towards the player.
+  // Three lanes with long glowing dashes that flow towards the camera.
   for (let divider = -1; divider <= 1; divider += 2) {
-    for (let i = 0; i < 13; i++) {
-      const p = ((i / 13 + world.roadOffset) % 1);
+    for (let i = 0; i < 16; i++) {
+      const p = ((i / 16 + world.roadOffset) % 1);
       const y = topY + p * (bottomY - topY);
       const half = topHalf + p * (bottomHalf - topHalf);
       const x = width / 2 + divider * (half * 2 / 3);
-      const dash = 3 + p * height * 0.055;
+      const dash = 4 + p * height * 0.07;
       ctx.save();
-      ctx.shadowColor = "#9b7bff";
-      ctx.shadowBlur = 8;
-      ctx.strokeStyle = `rgba(174,151,255,${0.25 + p * 0.5})`;
-      ctx.lineWidth = 1 + p * 2.1;
+      ctx.shadowColor = "#9c8bff";
+      ctx.shadowBlur = 11;
+      ctx.strokeStyle = `rgba(174,184,255,${0.28 + p * 0.6})`;
+      ctx.lineWidth = 1 + p * 2.3;
       ctx.beginPath();
       ctx.moveTo(x, y);
       ctx.lineTo(x, Math.min(bottomY, y + dash));
@@ -367,21 +506,39 @@ function drawScene(ctx: CanvasRenderingContext2D, width: number, height: number,
     }
   }
 
-  // Roadside light streaks.
-  for (let i = 0; i < 8; i++) {
-    const p = ((i / 8 + world.roadOffset * 0.7) % 1);
+  // Repeating roadside neon pylons add depth and a strong sense of speed.
+  for (let i = 0; i < 10; i++) {
+    const p = ((i / 10 + world.roadOffset * 0.72) % 1);
     const y = topY + p * (bottomY - topY);
     const half = topHalf + p * (bottomHalf - topHalf);
-    const len = 5 + p * 23;
-    ctx.strokeStyle = i % 2 ? "rgba(255,49,188,0.34)" : "rgba(0,217,255,0.34)";
-    ctx.lineWidth = 1 + p * 2;
+    const size = 2 + p * 12;
+    for (const side of [-1, 1]) {
+      const x = width / 2 + side * (half + 8 + p * 24);
+      ctx.save();
+      ctx.shadowColor = side < 0 ? "#00e5ff" : "#ff38c7";
+      ctx.shadowBlur = 12 + p * 10;
+      ctx.fillStyle = side < 0 ? `rgba(0,226,255,${0.18 + p * 0.55})` : `rgba(255,56,199,${0.18 + p * 0.55})`;
+      ctx.fillRect(x - size * 0.35, y - size * 1.5, size * 0.7, size * 3.2);
+      ctx.restore();
+    }
+  }
+
+  // A subtle speed haze grows as the run accelerates.
+  const speedLevel = Math.min(1, (world.elapsed * ACCELERATION_KMH_PER_SECOND) / (MAX_SPEED_KMH - START_SPEED_KMH));
+  ctx.save();
+  ctx.globalAlpha = 0.08 + speedLevel * 0.16;
+  for (let i = 0; i < 18; i++) {
+    const laneX = width * (0.08 + ((i * 37) % 84) / 100);
+    const y = (i * height * 0.11 + world.elapsed * (90 + speedLevel * 180)) % height;
+    const len = 8 + (i % 5) * 7;
+    ctx.strokeStyle = i % 2 ? "#00dfff" : "#ff42c9";
+    ctx.lineWidth = 1 + speedLevel * 1.3;
     ctx.beginPath();
-    ctx.moveTo(width / 2 - half - 8 - p * 18, y);
-    ctx.lineTo(width / 2 - half - 8 - p * 18, y + len);
-    ctx.moveTo(width / 2 + half + 8 + p * 18, y);
-    ctx.lineTo(width / 2 + half + 8 + p * 18, y + len);
+    ctx.moveTo(laneX, y);
+    ctx.lineTo(laneX, y + len);
     ctx.stroke();
   }
+  ctx.restore();
 
   const sortedItems = [...world.items].sort((a, b) => a.y - b.y);
   for (const item of sortedItems) {
@@ -391,28 +548,36 @@ function drawScene(ctx: CanvasRenderingContext2D, width: number, height: number,
     const x = roadPoint(item.lane, item.y, width);
     if (item.kind === "coin") drawCoin(ctx, x, y, laneWidth);
     else if (item.kind === "boost") drawBoost(ctx, x, y, laneWidth);
-    else if (item.kind === "barrier") drawBarrier(ctx, x, y, laneWidth, item.color);
-    else drawCar(ctx, x, y, laneWidth, item.color, item.color, false);
+    else drawObstacle(ctx, x, y, laneWidth, item.color, item.style);
   }
 
   const playerScreenY = topY + PLAYER_Y * (bottomY - topY);
   const playerLaneWidth = roadHalfAt(PLAYER_Y, width) * 2 / 3;
   const playerX = roadPoint(world.playerX, PLAYER_Y, width);
-  drawCar(ctx, playerX, playerScreenY, playerLaneWidth, selectedCar.color, selectedCar.glow, true);
+  drawRearCar(ctx, playerX, playerScreenY, playerLaneWidth, selectedCar.color, selectedCar.glow, world.steerVisual);
 
-  // Light streaks behind the player's car intensify with speed.
+  // Rear light reflection and moving exhaust streaks.
   ctx.save();
-  ctx.globalAlpha = Math.min(0.5, 0.12 + world.elapsed * 0.006);
-  ctx.strokeStyle = selectedCar.glow;
-  ctx.lineWidth = 2;
-  for (let i = -1; i <= 1; i++) {
-    const x = playerX + i * playerLaneWidth * 0.32;
-    ctx.beginPath();
-    ctx.moveTo(x, playerScreenY + height * 0.09);
-    ctx.lineTo(x, playerScreenY + height * (0.12 + (world.elapsed % 0.4) * 0.12));
-    ctx.stroke();
-  }
+  ctx.globalAlpha = 0.22 + speedLevel * 0.22;
+  const reflection = ctx.createLinearGradient(playerX, playerScreenY + 6, playerX, height);
+  reflection.addColorStop(0, selectedCar.glow);
+  reflection.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = reflection;
+  ctx.beginPath();
+  ctx.moveTo(playerX - playerLaneWidth * 0.19, playerScreenY + 8);
+  ctx.lineTo(playerX + playerLaneWidth * 0.19, playerScreenY + 8);
+  ctx.lineTo(playerX + playerLaneWidth * 0.42, height);
+  ctx.lineTo(playerX - playerLaneWidth * 0.42, height);
+  ctx.closePath();
+  ctx.fill();
   ctx.restore();
+
+  // Vignette frames the playfield and makes the neon track pop.
+  const vignette = ctx.createRadialGradient(width / 2, height * 0.48, width * 0.18, width / 2, height * 0.48, width * 0.78);
+  vignette.addColorStop(0, "rgba(0,0,0,0)");
+  vignette.addColorStop(1, "rgba(0,0,8,.48)");
+  ctx.fillStyle = vignette;
+  ctx.fillRect(0, 0, width, height);
 }
 
 function CarArtwork({ car }: { car: CarDefinition }) {
@@ -443,7 +608,7 @@ export default function NeonDrive() {
   const [bestDistance, setBestDistance] = useState(() => readNumber(STORAGE.best));
   const [totalRuns, setTotalRuns] = useState(() => readNumber(STORAGE.runs));
   const [totalDistance, setTotalDistance] = useState(() => readNumber(STORAGE.totalDistance));
-  const [hud, setHud] = useState<Hud>({ distance: 0, coins: 0, speed: 160, boosted: false });
+  const [hud, setHud] = useState<Hud>({ distance: 0, coins: 0, speed: START_SPEED_KMH, boosted: false });
   const [summary, setSummary] = useState<RunSummary>({ distance: 0, coins: 0, bonus: 0, best: 0 });
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const worldRef = useRef<World | null>(null);
@@ -477,7 +642,7 @@ export default function NeonDrive() {
   const startRun = useCallback(() => {
     worldRef.current = makeWorld();
     inputRef.current = { left: false, right: false };
-    setHud({ distance: 0, coins: 0, speed: 160, boosted: false });
+    setHud({ distance: 0, coins: 0, speed: START_SPEED_KMH, boosted: false });
     setScreen("playing");
   }, []);
 
@@ -542,20 +707,22 @@ export default function NeonDrive() {
       const dt = Math.min(0.04, Math.max(0, (now - lastFrame) / 1000));
       lastFrame = now;
       world.elapsed += dt;
-      const intensity = Math.min(1, world.elapsed / 95);
       const boosted = world.elapsed < world.boostUntil;
-      const travelSpeed = 0.24 + intensity * 0.12 + (boosted ? 0.09 : 0);
-      const distanceRate = (34 + intensity * 25) * (boosted ? 1.3 : 1);
+      const speedKmh = Math.min(MAX_SPEED_KMH, START_SPEED_KMH + world.elapsed * ACCELERATION_KMH_PER_SECOND);
+      const accelerationProgress = (speedKmh - START_SPEED_KMH) / (MAX_SPEED_KMH - START_SPEED_KMH);
+      const travelSpeed = 0.32 + accelerationProgress * 0.22 + (boosted ? 0.1 : 0);
+      const distanceRate = speedKmh / 3.6 * (boosted ? 1.16 : 1);
       world.distance += distanceRate * dt;
-      world.roadOffset = (world.roadOffset + dt * (0.38 + intensity * 0.35)) % 1;
+      world.roadOffset = (world.roadOffset + dt * (0.48 + accelerationProgress * 0.72 + (boosted ? 0.18 : 0))) % 1;
 
       const steering = (inputRef.current.right ? 1 : 0) - (inputRef.current.left ? 1 : 0);
-      world.playerX = Math.max(0, Math.min(2, world.playerX + steering * selectedCar.handling * dt));
+      world.steerVisual += (steering - world.steerVisual) * Math.min(1, dt * 9);
+      world.playerX = Math.max(0, Math.min(2, world.playerX + steering * Math.max(2.05, selectedCar.handling * 1.2) * dt));
 
       world.spawnTimer -= dt;
       if (world.spawnTimer <= 0) {
         addWave(world);
-        world.spawnTimer = Math.max(0.72, 1.25 - world.elapsed * 0.0038) * (0.9 + Math.random() * 0.18);
+        world.spawnTimer = Math.max(1.0, 1.42 - world.elapsed * 0.003) * (0.94 + Math.random() * 0.12);
       }
 
       for (const item of world.items) item.y += travelSpeed * dt;
@@ -591,7 +758,7 @@ export default function NeonDrive() {
       hudElapsed += dt;
       if (hudElapsed >= 0.1) {
         hudElapsed = 0;
-        setHud({ distance: Math.floor(world.distance), coins: world.runCoins, speed: Math.floor(160 + intensity * 150 + (boosted ? 55 : 0)), boosted: world.elapsed < world.boostUntil });
+        setHud({ distance: Math.floor(world.distance), coins: world.runCoins, speed: Math.floor(speedKmh + (boosted ? 70 : 0)), boosted: world.elapsed < world.boostUntil });
       }
       animationId = requestAnimationFrame(frame);
     };
