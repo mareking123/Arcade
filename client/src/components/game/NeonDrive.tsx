@@ -45,9 +45,9 @@ const CARS: CarDefinition[] = [
 ];
 
 const PLAYER_Y = 0.75;
-const START_SPEED_KMH = 225;
+const START_SPEED_KMH = 265;
 const MAX_SPEED_KMH = 420;
-const ACCELERATION_KMH_PER_SECOND = 4.2;
+const ACCELERATION_KMH_PER_SECOND = 5.2;
 const STORAGE = {
   coins: "neonDriveCoins",
   cars: "neonDriveCars",
@@ -405,141 +405,149 @@ function drawBoost(ctx: CanvasRenderingContext2D, x: number, y: number, laneWidt
 
 function drawScene(ctx: CanvasRenderingContext2D, width: number, height: number, world: World, selectedCar: CarDefinition) {
   ctx.clearRect(0, 0, width, height);
-  const bg = ctx.createLinearGradient(0, 0, 0, height);
-  bg.addColorStop(0, "#050713");
-  bg.addColorStop(0.38, "#17112f");
-  bg.addColorStop(0.72, "#080d1a");
-  bg.addColorStop(1, "#02040a");
-  ctx.fillStyle = bg;
+  const horizon = height * 0.205;
+  const speedLevel = Math.min(1, (world.elapsed * ACCELERATION_KMH_PER_SECOND) / (MAX_SPEED_KMH - START_SPEED_KMH));
+
+  // Deep midnight sky with a layered violet/cyan atmospheric glow.
+  const sky = ctx.createLinearGradient(0, 0, 0, height);
+  sky.addColorStop(0, "#030511");
+  sky.addColorStop(0.35, "#11102b");
+  sky.addColorStop(0.62, "#21113a");
+  sky.addColorStop(1, "#030711");
+  ctx.fillStyle = sky;
   ctx.fillRect(0, 0, width, height);
+  const atmosphere = ctx.createRadialGradient(width * 0.5, horizon, 0, width * 0.5, horizon, width * 0.7);
+  atmosphere.addColorStop(0, "rgba(74,91,255,.34)");
+  atmosphere.addColorStop(0.34, "rgba(220,35,190,.15)");
+  atmosphere.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = atmosphere;
+  ctx.fillRect(0, 0, width, height * 0.7);
 
-  const horizon = height * 0.2;
-  const sunGlow = ctx.createRadialGradient(width / 2, horizon, 2, width / 2, horizon, width * 0.58);
-  sunGlow.addColorStop(0, "rgba(91,70,255,.45)");
-  sunGlow.addColorStop(0.28, "rgba(235,43,177,.13)");
-  sunGlow.addColorStop(1, "rgba(8,8,25,0)");
-  ctx.fillStyle = sunGlow;
-  ctx.fillRect(0, 0, width, height * 0.58);
-
-  // Distant skyline with varied towers, lit windows and animated sign strips.
-  for (let i = 0; i < 28; i++) {
-    const bw = width / 26;
-    const offset = (i % 2) * bw * 0.38;
-    const bh = height * (0.055 + (((i * 17) % 11) * 0.012));
-    const bx = i * bw - offset;
-    const base = horizon + height * 0.01;
-    ctx.fillStyle = i % 3 === 0 ? "#11152b" : i % 3 === 1 ? "#17132d" : "#0d1a2c";
-    ctx.fillRect(bx, base - bh, bw * 0.92, bh);
-    ctx.fillStyle = i % 2 ? "rgba(0,224,255,.32)" : "rgba(255,48,190,.3)";
-    ctx.fillRect(bx + bw * 0.18, base - bh + 5, Math.max(2, bw * 0.08), bh - 10);
-    for (let wy = base - bh + 9; wy < base - 5; wy += Math.max(8, height * 0.018)) {
-      for (let wx = bx + bw * 0.34; wx < bx + bw * 0.82; wx += Math.max(6, bw * 0.28)) {
-        if (((Math.floor(wy / 5) + i * 3 + Math.floor(wx)) % 4) !== 0) {
-          ctx.fillStyle = (i + Math.floor(wy)) % 3 === 0 ? "rgba(255,194,111,.5)" : "rgba(99,224,255,.44)";
-          ctx.fillRect(wx, wy, Math.max(2, bw * 0.075), Math.max(2, height * 0.007));
-        }
-      }
+  // Stars and distant skyline.
+  for (let i = 0; i < 72; i++) {
+    const x = ((i * 197.3) % width);
+    const y = ((i * 71.7) % Math.max(1, horizon * 0.86));
+    const r = i % 9 === 0 ? 1.5 : 0.65;
+    ctx.globalAlpha = 0.28 + ((i * 13) % 60) / 100;
+    ctx.fillStyle = i % 3 === 0 ? "#ffb8ed" : "#a9eaff";
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  for (let i = 0; i < 34; i++) {
+    const bw = width / 30;
+    const bx = i * bw - (i % 2) * bw * 0.35;
+    const bh = height * (0.055 + ((i * 19) % 13) * 0.009);
+    const by = horizon + height * 0.015 - bh;
+    const building = ctx.createLinearGradient(bx, by, bx + bw, horizon);
+    building.addColorStop(0, i % 2 ? "#10152c" : "#19112e");
+    building.addColorStop(1, "#070b19");
+    ctx.fillStyle = building;
+    ctx.fillRect(bx, by, bw * 0.94, bh);
+    ctx.fillStyle = i % 2 ? "rgba(0,225,255,.5)" : "rgba(255,57,195,.48)";
+    ctx.fillRect(bx + bw * 0.12, by + 3, Math.max(1.5, bw * 0.045), bh - 5);
+    for (let row = 0; row < 8; row++) for (let col = 0; col < 3; col++) {
+      if ((i * 7 + row * 3 + col) % 4 === 0) continue;
+      ctx.fillStyle = (i + row + col) % 3 ? "rgba(120,224,255,.5)" : "rgba(255,191,116,.55)";
+      ctx.fillRect(bx + bw * (0.3 + col * 0.19), by + 7 + row * Math.max(4, bh / 10), Math.max(1.5, bw * 0.07), Math.max(2, height * 0.004));
     }
   }
 
-  // Perspective road bed.
-  const topY = height * 0.17;
-  const bottomY = height * 1.06;
-  const topHalf = width * 0.13;
-  const bottomHalf = width * 0.47;
-  const road = ctx.createLinearGradient(0, topY, 0, bottomY);
-  road.addColorStop(0, "#171c31");
-  road.addColorStop(0.45, "#10192a");
-  road.addColorStop(1, "#080d17");
-  ctx.beginPath();
-  ctx.moveTo(width / 2 - topHalf, topY);
-  ctx.lineTo(width / 2 + topHalf, topY);
-  ctx.lineTo(width / 2 + bottomHalf, bottomY);
-  ctx.lineTo(width / 2 - bottomHalf, bottomY);
-  ctx.closePath();
-  ctx.fillStyle = road;
-  ctx.fill();
-
-  // Asphalt highlights, subtle perspective grooves and neon road shoulders.
-  const roadSheen = ctx.createLinearGradient(width / 2 - bottomHalf, 0, width / 2 + bottomHalf, 0);
-  roadSheen.addColorStop(0, "rgba(0,220,255,.03)");
-  roadSheen.addColorStop(0.5, "rgba(180,190,255,.06)");
-  roadSheen.addColorStop(1, "rgba(255,45,190,.03)");
-  ctx.fillStyle = roadSheen;
-  ctx.fill();
-
+  // A glowing sunset disc gives the road a clear vanishing point.
+  const discY = horizon + height * 0.025;
+  const discR = Math.min(width * 0.105, height * 0.12);
+  const discGlow = ctx.createRadialGradient(width / 2, discY, 2, width / 2, discY, discR * 2.8);
+  discGlow.addColorStop(0, "rgba(255,91,210,.48)");
+  discGlow.addColorStop(1, "rgba(255,40,170,0)");
+  ctx.fillStyle = discGlow;
+  ctx.beginPath(); ctx.arc(width / 2, discY, discR * 2.8, 0, Math.PI * 2); ctx.fill();
   ctx.save();
-  ctx.shadowBlur = 24;
-  ctx.shadowColor = "#00dfff";
-  ctx.strokeStyle = "rgba(0,226,255,.92)";
-  ctx.lineWidth = Math.max(2, width * 0.0035);
-  ctx.beginPath();
-  ctx.moveTo(width / 2 - topHalf, topY);
-  ctx.lineTo(width / 2 - bottomHalf, bottomY);
-  ctx.stroke();
-  ctx.shadowColor = "#ff35c9";
-  ctx.strokeStyle = "rgba(255,53,201,.88)";
-  ctx.beginPath();
-  ctx.moveTo(width / 2 + topHalf, topY);
-  ctx.lineTo(width / 2 + bottomHalf, bottomY);
-  ctx.stroke();
+  ctx.beginPath(); ctx.arc(width / 2, discY, discR, Math.PI, 0); ctx.clip();
+  const disc = ctx.createLinearGradient(0, discY - discR, 0, discY + discR);
+  disc.addColorStop(0, "#ffb0e8"); disc.addColorStop(1, "#fa398f");
+  ctx.fillStyle = disc; ctx.fillRect(width / 2 - discR, discY - discR, discR * 2, discR * 2);
+  ctx.fillStyle = "rgba(30,13,48,.42)";
+  for (let k = 0; k < 5; k++) ctx.fillRect(width / 2 - discR, discY + k * discR * 0.24, discR * 2, Math.max(2, discR * 0.045));
   ctx.restore();
 
-  // Three lanes with long glowing dashes that flow towards the camera.
+  // Perspective asphalt with a reflective center strip.
+  const topY = height * 0.18;
+  const bottomY = height * 1.08;
+  const topHalf = width * 0.135;
+  const bottomHalf = width * 0.49;
+  const road = ctx.createLinearGradient(0, topY, 0, bottomY);
+  road.addColorStop(0, "#20243a"); road.addColorStop(0.42, "#111a2b"); road.addColorStop(1, "#070b14");
+  ctx.beginPath();
+  ctx.moveTo(width / 2 - topHalf, topY); ctx.lineTo(width / 2 + topHalf, topY);
+  ctx.lineTo(width / 2 + bottomHalf, bottomY); ctx.lineTo(width / 2 - bottomHalf, bottomY);
+  ctx.closePath(); ctx.fillStyle = road; ctx.fill();
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(width / 2 - topHalf, topY); ctx.lineTo(width / 2 + topHalf, topY);
+  ctx.lineTo(width / 2 + bottomHalf, bottomY); ctx.lineTo(width / 2 - bottomHalf, bottomY); ctx.closePath(); ctx.clip();
+  const sheen = ctx.createLinearGradient(width / 2 - bottomHalf, 0, width / 2 + bottomHalf, 0);
+  sheen.addColorStop(0, "rgba(0,225,255,.09)"); sheen.addColorStop(.5, "rgba(145,160,255,.035)"); sheen.addColorStop(1, "rgba(255,35,190,.09)");
+  ctx.fillStyle = sheen; ctx.fillRect(0, topY, width, bottomY - topY);
+  // Subtle transverse asphalt reflections moving toward the player.
+  for (let i = 0; i < 24; i++) {
+    const p = ((i / 24 + world.roadOffset * 1.7) % 1);
+    const y = topY + p * (bottomY - topY);
+    const half = topHalf + p * (bottomHalf - topHalf);
+    ctx.strokeStyle = `rgba(150,190,255,${0.018 + p * 0.045})`;
+    ctx.lineWidth = 1 + p * 2;
+    ctx.beginPath(); ctx.moveTo(width / 2 - half, y); ctx.lineTo(width / 2 + half, y); ctx.stroke();
+  }
+  ctx.restore();
+
+  // Neon shoulders and lane dividers.
+  ctx.save(); ctx.shadowBlur = 25; ctx.lineWidth = Math.max(2, width * 0.004);
+  ctx.shadowColor = "#00eaff"; ctx.strokeStyle = "rgba(0,232,255,.95)";
+  ctx.beginPath(); ctx.moveTo(width / 2 - topHalf, topY); ctx.lineTo(width / 2 - bottomHalf, bottomY); ctx.stroke();
+  ctx.shadowColor = "#ff35c9"; ctx.strokeStyle = "rgba(255,53,201,.95)";
+  ctx.beginPath(); ctx.moveTo(width / 2 + topHalf, topY); ctx.lineTo(width / 2 + bottomHalf, bottomY); ctx.stroke();
+  ctx.restore();
   for (let divider = -1; divider <= 1; divider += 2) {
-    for (let i = 0; i < 16; i++) {
-      const p = ((i / 16 + world.roadOffset) % 1);
+    for (let i = 0; i < 17; i++) {
+      const p = ((i / 17 + world.roadOffset * 1.15) % 1);
       const y = topY + p * (bottomY - topY);
       const half = topHalf + p * (bottomHalf - topHalf);
       const x = width / 2 + divider * (half * 2 / 3);
-      const dash = 4 + p * height * 0.07;
-      ctx.save();
-      ctx.shadowColor = "#9c8bff";
-      ctx.shadowBlur = 11;
-      ctx.strokeStyle = `rgba(174,184,255,${0.28 + p * 0.6})`;
-      ctx.lineWidth = 1 + p * 2.3;
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.lineTo(x, Math.min(bottomY, y + dash));
-      ctx.stroke();
-      ctx.restore();
+      const dash = 5 + p * height * 0.075;
+      ctx.save(); ctx.shadowColor = "#b3baff"; ctx.shadowBlur = 12 + p * 12;
+      ctx.strokeStyle = `rgba(191,205,255,${0.28 + p * 0.58})`; ctx.lineWidth = 1.2 + p * 2.2;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, Math.min(bottomY, y + dash)); ctx.stroke(); ctx.restore();
     }
   }
 
-  // Repeating roadside neon pylons add depth and a strong sense of speed.
-  for (let i = 0; i < 10; i++) {
-    const p = ((i / 10 + world.roadOffset * 0.72) % 1);
+  // Tall animated roadside light pylons create stronger depth and speed cues.
+  for (let i = 0; i < 12; i++) {
+    const p = ((i / 12 + world.roadOffset * 0.9) % 1);
     const y = topY + p * (bottomY - topY);
     const half = topHalf + p * (bottomHalf - topHalf);
-    const size = 2 + p * 12;
+    const poleH = 10 + p * 58;
     for (const side of [-1, 1]) {
-      const x = width / 2 + side * (half + 8 + p * 24);
-      ctx.save();
-      ctx.shadowColor = side < 0 ? "#00e5ff" : "#ff38c7";
-      ctx.shadowBlur = 12 + p * 10;
-      ctx.fillStyle = side < 0 ? `rgba(0,226,255,${0.18 + p * 0.55})` : `rgba(255,56,199,${0.18 + p * 0.55})`;
-      ctx.fillRect(x - size * 0.35, y - size * 1.5, size * 0.7, size * 3.2);
+      const x = width / 2 + side * (half + 10 + p * 34);
+      ctx.save(); ctx.shadowBlur = 16 + p * 18;
+      ctx.shadowColor = side < 0 ? "#00eaff" : "#ff35c9";
+      ctx.strokeStyle = side < 0 ? `rgba(0,230,255,${.22 + p * .7})` : `rgba(255,55,200,${.22 + p * .7})`;
+      ctx.lineWidth = 1 + p * 2.5;
+      ctx.beginPath(); ctx.moveTo(x, y - poleH * .45); ctx.lineTo(x, y + poleH * .55); ctx.stroke();
+      ctx.fillStyle = ctx.strokeStyle; ctx.fillRect(x - 2 - p, y - poleH * .55, 4 + p * 2, 4 + p * 2);
       ctx.restore();
     }
   }
 
-  // A subtle speed haze grows as the run accelerates.
-  const speedLevel = Math.min(1, (world.elapsed * ACCELERATION_KMH_PER_SECOND) / (MAX_SPEED_KMH - START_SPEED_KMH));
-  ctx.save();
-  ctx.globalAlpha = 0.08 + speedLevel * 0.16;
-  for (let i = 0; i < 18; i++) {
-    const laneX = width * (0.08 + ((i * 37) % 84) / 100);
-    const y = (i * height * 0.11 + world.elapsed * (90 + speedLevel * 180)) % height;
-    const len = 8 + (i % 5) * 7;
-    ctx.strokeStyle = i % 2 ? "#00dfff" : "#ff42c9";
-    ctx.lineWidth = 1 + speedLevel * 1.3;
-    ctx.beginPath();
-    ctx.moveTo(laneX, y);
-    ctx.lineTo(laneX, y + len);
-    ctx.stroke();
+  // Speed streaks remain outside the car and road markings.
+  ctx.save(); ctx.globalAlpha = .07 + speedLevel * .2;
+  for (let i = 0; i < 26; i++) {
+    const x = (i * 83.7) % width;
+    const y = (i * height * .093 + world.elapsed * (120 + speedLevel * 260)) % height;
+    const len = 12 + (i % 6) * 9;
+    ctx.strokeStyle = i % 2 ? "#00eaff" : "#ff4bc8"; ctx.lineWidth = 1 + speedLevel * 1.6;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + len); ctx.stroke();
   }
   ctx.restore();
 
+  // Obstacles, coins and boosts only — no traffic cars are ever drawn.
   const sortedItems = [...world.items].sort((a, b) => a.y - b.y);
   for (const item of sortedItems) {
     if (item.collected) continue;
@@ -556,28 +564,19 @@ function drawScene(ctx: CanvasRenderingContext2D, width: number, height: number,
   const playerX = roadPoint(world.playerX, PLAYER_Y, width);
   drawRearCar(ctx, playerX, playerScreenY, playerLaneWidth, selectedCar.color, selectedCar.glow, world.steerVisual);
 
-  // Rear light reflection and moving exhaust streaks.
-  ctx.save();
-  ctx.globalAlpha = 0.22 + speedLevel * 0.22;
-  const reflection = ctx.createLinearGradient(playerX, playerScreenY + 6, playerX, height);
-  reflection.addColorStop(0, selectedCar.glow);
-  reflection.addColorStop(1, "rgba(0,0,0,0)");
+  // Long colored reflection behind the car, anchored to its rear lights.
+  ctx.save(); ctx.globalAlpha = .25 + speedLevel * .25;
+  const reflection = ctx.createLinearGradient(playerX, playerScreenY + 8, playerX, height);
+  reflection.addColorStop(0, selectedCar.glow); reflection.addColorStop(.35, "rgba(0,220,255,.12)"); reflection.addColorStop(1, "rgba(0,0,0,0)");
   ctx.fillStyle = reflection;
-  ctx.beginPath();
-  ctx.moveTo(playerX - playerLaneWidth * 0.19, playerScreenY + 8);
-  ctx.lineTo(playerX + playerLaneWidth * 0.19, playerScreenY + 8);
-  ctx.lineTo(playerX + playerLaneWidth * 0.42, height);
-  ctx.lineTo(playerX - playerLaneWidth * 0.42, height);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
+  ctx.beginPath(); ctx.moveTo(playerX - playerLaneWidth * .2, playerScreenY + 8);
+  ctx.lineTo(playerX + playerLaneWidth * .2, playerScreenY + 8);
+  ctx.lineTo(playerX + playerLaneWidth * .48, height); ctx.lineTo(playerX - playerLaneWidth * .48, height);
+  ctx.closePath(); ctx.fill(); ctx.restore();
 
-  // Vignette frames the playfield and makes the neon track pop.
-  const vignette = ctx.createRadialGradient(width / 2, height * 0.48, width * 0.18, width / 2, height * 0.48, width * 0.78);
-  vignette.addColorStop(0, "rgba(0,0,0,0)");
-  vignette.addColorStop(1, "rgba(0,0,8,.48)");
-  ctx.fillStyle = vignette;
-  ctx.fillRect(0, 0, width, height);
+  const vignette = ctx.createRadialGradient(width / 2, height * .48, width * .18, width / 2, height * .48, width * .82);
+  vignette.addColorStop(0, "rgba(0,0,0,0)"); vignette.addColorStop(1, "rgba(0,0,9,.55)");
+  ctx.fillStyle = vignette; ctx.fillRect(0, 0, width, height);
 }
 
 function CarArtwork({ car }: { car: CarDefinition }) {
