@@ -1,24 +1,26 @@
-# Arcade – nasazení na Cloudflare Pages
+# Arcade – nasazení na Cloudflare Workers
 
-## Nastavení projektu
-- Framework preset: Vite (nebo None)
-- Root directory: `/` (kořen repozitáře)
+Projekt se sestavuje pomocí Vite a statické soubory se nasazují přes konfiguraci `wrangler.jsonc`.
+
+## Nastavení Cloudflare
+- Repository root: `/`
 - Build command: `npm run build:pages`
-- Build output directory: `dist/public`
-- Node.js: 20 (nastavte proměnnou prostředí `NODE_VERSION` na `20`, pokud ji Cloudflare vyžaduje)
+- Deploy command: `npx wrangler deploy`
+- Výstupní složka: `dist/public` (nastavena ve `wrangler.jsonc`)
+- `wrangler.jsonc` ponechte v kořenové složce projektu.
 
-## Postup
-1. Rozbalte ZIP.
-2. Nahrajte obsah složky `Arcade` do nového GitHub repozitáře (bez složky `.git`, pokud je přítomná).
-3. V Cloudflare otevřete Workers & Pages → Create application → Pages → Connect to Git.
-4. Vyberte GitHub repozitář a nastavte výše uvedené hodnoty.
-5. Klikněte na Save and Deploy.
-6. Po úspěšném sestavení otevřete přidělenou adresu `*.pages.dev`.
+## Aktualizace existujícího webu
+1. Rozbalte ZIP a nahrajte jeho obsah (nikoliv nadřazenou složku) do existujícího GitHub repozitáře.
+2. Nahraďte stejnojmenné soubory a přidejte nové soubory.
+3. Potvrďte změny tlačítkem **Commit changes**.
+4. Cloudflare po novém commitu automaticky spustí sestavení a nasazení.
+5. Po dokončení otevřete stávající adresu svého webu na `workers.dev`.
 
-## Lokální spuštění (volitelné)
-Vyžaduje Node.js 20+: `npm install` a potom `npm run dev:client`.
+## Lokální spuštění
+Vyžaduje Node.js 20.19+ nebo 22.12+: `npm install` a potom `npm run dev:client`.
 
 ## Poznámky
-- `npm run build` zůstává původním Replit/full-stack buildem. Pro Cloudflare Pages používejte `npm run build:pages`.
-- Stránka a hry fungují v prohlížeči. Skóre ukládané do `localStorage` zůstává v konkrétním prohlížeči/zařízení a automaticky se nesynchronizuje mezi zařízeními.
-- Tato úprava nemění herní komponenty ani jejich vzhled.
+- Pro Cloudflare Workers používejte `npm run build:pages` a `npx wrangler deploy`.
+- `npm run build` zůstává původním Replit/full-stack buildem.
+- Herní postupy, nejlepší výsledky, garáž, odemčená auta a coiny se ukládají do `localStorage` konkrétního prohlížeče. Automaticky se nesynchronizují mezi zařízeními.
+- Soubor `client/public/_redirects` záměrně není součástí projektu; dříve způsoboval konflikt s nastavením Cloudflare.
