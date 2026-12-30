@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Pixel Run</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <style>
+        * {
+            touch-action: manipulation;
+            -webkit-tap-highlight-color: transparent;
+        }
+        html, body {
+            height: 100%;
+            overflow: hidden;
+            overscroll-behavior: none;
+        }
+        .safe-area-inset-bottom {
+            padding-bottom: env(safe-area-inset-bottom, 20px);
+        }
+        .pixel-grid {
+            display: grid;
+            gap: 1px;
+        }
+        .arrow-btn {
+            transition: all 0.1s ease;
+        }
+        .arrow-btn:active {
+            transform: scale(0.92);
+            opacity: 0.8;
+        }
+        @keyframes pulse {
+            0%, 100% { transform: scale(1); }
+            50% { transform: scale(1.02); }
+        }
+        .pulse-animation {
+            animation: pulse 0.3s ease-in-out;
+        }
+        @keyframes shake {
+            0%, 100% { transform: translateX(0); }
+            25% { transform: translateX(-3px); }
+            75% { transform: translateX(3px); }
+        }
+        .shake-animation {
+            animation: shake 0.2s ease-in-out;
+        }
+        .player-cursor {
+            position: relative;
+        }
+        .player-cursor::after {
+            content: '👆';
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 0.8em;
+            z-index: 10;
+            text-shadow: 0 1px 2px rgba(0,0,0,0.5);
+        }
+        .grid-cell {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .grid-cell.player {
+            box-shadow: inset 0 0 0 2px white;
+        }
+        .grid-cell.player::after {
+            content: '👆';
+            position: absolute;
+            font-size: 0.7em;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white font-sans h-full">
+    <!-- Hlavní menu -->
+    <div id="mainMenu" class="h-full flex flex-col items-center justify-center p-4 safe-area-inset-bottom">
+        <h1 class="text-4xl sm:text-5xl font-bold mb-2 text-transparent bg-clip-text bg-gradient-to-r from-pink-500 via-purple-500 to-indigo-500 text-center">PIXEL RUN</h1>
+        <p class="text-gray-400 mb-2 text-base sm:text-lg">Najdi barevný pixel!</p>
+        <p class="text-gray-500 text-xs sm:text-sm mb-4">20% mapy obsahuje barevné pixely</p>
+        
+        <div class="w-full max-w-sm space-y-3">
+            <button onclick="startGame('easy')" class="w-full py-3 sm:py-4 bg-gradient-to-r from-green-500 to-emerald-600 rounded-xl font-bold text-lg sm:text-xl shadow-lg arrow-btn active:scale-95 transition-transform">
+                🌱 Lehká (20×20)
+            </button>
+            <button onclick="startGame('medium')" class="w-full py-3 sm:py-4 bg-gradient-to-r from-yellow-500 to-orange-600 rounded-xl font-bold text-lg sm:text-xl shadow-lg arrow-btn active:scale-95 transition-transform">
+                🔥 Střední (30×30)
+            </button>
+            <button onclick="startGame('hard')" class="w-full py-3 sm:py-4 bg-gradient-to-r from-red-500 to-pink-600 rounded-xl font-bold text-lg sm:text-xl shadow-lg arrow-btn active:scale-95 transition-transform">
+                💀 Těžká (40×40)
+            </button>
+            <p class="text-gray-500 text-center text-xs mt-2">📍 Startovní čas: 7s | -0.3s za kolo</p>
+        </div>
+
+        <!-- Nejlepší skóre -->
+        <div id="bestScores" class="mt-6 text-center">
+            <h3 class="text-gray-400 mb-3 text-sm">🏆 Nejlepší skóre</h3>
+            <div id="scoresDisplay" class="grid grid-cols-3 gap-3 text-sm"></div>
+        </div>
+    </div>
+
+    <!-- Herní obrazovka -->
+    <div id="gameScreen" class="hidden h-full flex flex-col bg-gray-900">
+        <!-- Horní panel -->
+        <div class="bg-gray-800 px-3 py-2 flex items-center justify-between shadow-md flex-shrink-0 safe-area-inset-top">
+            <div class="flex items-center gap-2">
+                <div id="targetColorBox" class="w-9 h-9 sm:w-10 sm:h-10 rounded-lg shadow-inner border-2 border-white"></div>
+                <div>
+                    <p class="text-[10px] sm:text-xs text-gray-400">Najdi barvu</p>
+                    <p id="roundInfo" class="font-bold text-sm sm:text-base">Kolo 1</p>
+                </div>
+            </div>
+            <div class="text-right">
+                <p class="text-[10px] sm:text-xs text-gray-400">Čas</p>
+                <p id="timer" class="font-mono text-lg sm:text-xl font-bold text-yellow-400">7.0</p>
+            </div>
+        </div>
+
+        <!-- Herní plocha - flexibilní, vyplní dostupný prostor -->
+        <div class="flex-1 flex items-center justify-center p-1 overflow-hidden">
+            <div id="gameGrid" class="pixel-grid bg-gray-700 shadow-xl rounded-lg overflow-hidden"></div>
+        </div>
+
+        <!-- Ovládací šipky - kompaktní layout -->
+        <div class="bg-gray-800 py-2 px-1 flex-shrink-0 safe-area-inset-bottom">
+            <div class="grid grid-cols-3 gap-1 max-w-[240px] sm:max-w-[280px] mx-auto">
+                <div class="flex items-end justify-end pr-1">
+                    <div class="w-[1px]"></div>
+                </div>
+                <button onclick="movePlayer(0, -1)" class="arrow-btn aspect-[1.3] bg-gradient-to-b from-gray-700 to-gray-800 rounded-lg shadow-md text-xl sm:text-2xl border border-gray-600 active:border-gray-400 flex items-center justify-center">
+                    ⬆️
+                </button>
+                <div class="flex items-end justify-start pl-1">
+                    <div class="w-[1px]"></div>
+                </div>
+                <button onclick="movePlayer(-1, 0)" class="arrow-btn aspect-[1.3] bg-gradient-to-b from-gray-700 to-gray-800 rounded-lg shadow-md text-xl sm:text-2xl border border-gray-600 active:border-gray-400 flex items-center justify-center">
+                    ⬅️
+                </button>
+                <button onclick="movePlayer(0, 1)" class="arrow-btn aspect-[1.3] bg-gradient-to-b from-gray-700 to-gray-800 rounded-lg shadow-md text-xl sm:text-2xl border border-gray-600 active:border-gray-400 flex items-center justify-center">
+                    ⬇️
+                </button>
+                <button onclick="movePlayer(1, 0)" class="arrow-btn aspect-[1.3] bg-gradient-to-b from-gray-700 to-gray-800 rounded-lg shadow-md text-xl sm:text-2xl border border-gray-600 active:border-gray-400 flex items-center justify-center">
+                    ➡️
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Game Over obrazovka -->
+    <div id="gameOverScreen" class="hidden h-full flex flex-col items-center justify-center p-4 safe-area-inset-bottom">
+        <h2 class="text-3xl sm:text-4xl font-bold mb-2">⏰ Čas vypršel!</h2>
+        
+        <div id="failReason" class="text-gray-400 mb-4 text-sm text-center"></div>
+        
+        <div class="bg-gray-800 rounded-2xl p-5 w-full max-w-sm mb-4 shadow-xl">
+            <h3 class="text-lg sm:text-xl font-bold mb-3 text-center">📊 Skóre</h3>
+            <div class="space-y-2">
+                <div class="flex justify-between">
+                    <span class="text-gray-400 text-sm">Dokončená kola:</span>
+                    <span id="finalRounds" class="font-bold text-lg">0</span>
+                </div>
+                <div class="flex justify-between">
+                    <span class="text-gray-400 text-sm">Nejlepší čas:</span>
+                    <span id="bestTime" class="font-bold text-yellow-400 text-sm">--</span>
+                </div>
+                <div class="flex justify-between">
+                    <span class="text-gray-400 text-sm">Obtížnost:</span>
+                    <span id="finalDifficulty" class="font-bold text-sm">Lehká</span>
+                </div>
+            </div>
+        </div>
+
+        <div id="newBestScore" class="hidden mb-3 px-5 py-2 bg-gradient-to-r from-yellow-500 to-orange-500 rounded-xl font-bold text-sm animate-pulse">
+            🏆 NOVÉ NEJLEPŠÍ SKÓRE!
+        </div>
+
+        <div class="w-full max-w-sm space-y-2">
+            <button onclick="startGame(currentDifficulty)" class="w-full py-3 sm:py-4 bg-gradient-to-r from-green-500 to-emerald-600 rounded-xl font-bold text-lg sm:text-xl shadow-lg arrow-btn active:scale-95 transition-transform">
+                🔄 Hrát znovu
+            </button>
+            <button onclick="showMainMenu()" class="w-full py-3 sm:py-4 bg-gray-700 rounded-xl font-bold text-base sm:text-lg arrow-btn active:scale-95 transition-transform">
+                🏠 Hlavní menu
+            </button>
+        </div>
+    </div>
+
+    <script>
+        // Barvy pro hru
+        const COLORS = [
+            { name: 'červená', hex: '#ef4444', bg: 'bg-red-500' },
+            { name: 'modrá', hex: '#3b82f6', bg: 'bg-blue-500' },
+            { name: 'zelená', hex: '#22c55e', bg: 'bg-green-500' },
+            { name: 'žlutá', hex: '#eab308', bg: 'bg-yellow-500' },
+            { name: 'fialová', hex: '#a855f7', bg: 'bg-purple-500' },
+            { name: 'oranžová', hex: '#f97316', bg: 'bg-orange-500' },
+            { name: 'růžová', hex: '#ec4899', bg: 'bg-pink-500' },
+            { name: 'tyrkysová', hex: '#14b8a6', bg: 'bg-teal-500' }
+        ];
+
+        // Nastavení obtížností
+        const DIFFICULTIES = {
+            easy: { size: 20, baseTime: 7, timeReduction: 0.3 },
+            medium: { size: 30, baseTime: 7, timeReduction: 0.3 },
+            hard: { size: 40, baseTime: 7, timeReduction: 0.3 }
+        };
+
+        // Stav hry
+        let gameState = {
+            difficulty: null,
+            gridSize: 0,
+            playerPos: { x: 0, y: 0 },
+            targetColor: null,
+            grid: [],
+            round: 1,
+            timeLeft: 0,
+            timerInterval: null,
+            bestTimes: JSON.parse(localStorage.getItem('pixelRunBestTimes') || '{}'),
+            currentBestTime: Infinity
+        };
+
+        let currentDifficulty = null;
+
+        // Načtení nejlepších skóre
+        function loadBestScores() {
+            const display = document.getElementById('scoresDisplay');
+            const difficulties = ['easy', 'medium', 'hard'];
+            const names = { easy: 'Lehká', medium: 'Střední', hard: 'Těžká' };
+            
+            display.innerHTML = difficulties.map(d => `
+                <div class="bg-gray-800 rounded-lg p-2">
+                    <p class="text-gray-400 text-[10px]">${names[d]}</p>
+                    <p class="font-bold text-base ${gameState.bestTimes[d] ? 'text-yellow-400' : 'text-gray-500'}">
+                        ${gameState.bestTimes[d] ? gameState.bestTimes[d] + ' kol' : '---'}
+                    </p>
+                </div>
+            `).join('');
+        }
+
+        // Zobrazení hlavního menu
+        function showMainMenu() {
+            document.getElementById('mainMenu').classList.remove('hidden');
+            document.getElementById('gameScreen').classList.add('hidden');
+            document.getElementById('gameOverScreen').classList.add('hidden');
+            loadBestScores();
+        }
+
+        // Spuštění hry
+        function startGame(difficulty) {
+            currentDifficulty = difficulty;
+            gameState = {
+                ...gameState,
+                difficulty: difficulty,
+                gridSize: DIFFICULTIES[difficulty].size,
+                playerPos: { x: 0, y: 0 },
+                targetColor: null,
+                grid: [],
+                round: 1,
+                timeLeft: DIFFICULTIES[difficulty].baseTime,
+                timerInterval: null,
+                currentBestTime: Infinity
+            };
+
+            document.getElementById('mainMenu').classList.add('hidden');
+            document.getElementById('gameScreen').classList.remove('hidden');
+            document.getElementById('gameOverScreen').classList.add('hidden');
+
+            // Malé zpoždění pro správné vykreslení
+            requestAnimationFrame(() => {
+                initRound();
+            });
+        }
+
+        // Inicializace kola
+        function initRound() {
+            const config = DIFFICULTIES[gameState.difficulty];
+            gameState.timeLeft = config.baseTime - (gameState.round - 1) * config.timeReduction;
+            if (gameState.timeLeft < 3) gameState.timeLeft = 3;
+
+            // Výběr cílové barvy
+            gameState.targetColor = COLORS[Math.floor(Math.random() * COLORS.length)];
+
+            // Generování mřížky
+            generateGrid();
+
+            // Náhodná pozice hráče
+            gameState.playerPos = {
+                x: Math.floor(Math.random() * gameState.gridSize),
+                y: Math.floor(Math.random() * gameState.gridSize)
+            };
+
+            // Aktualizace UI
+            updateUI();
+            renderGrid();
+
+            // Spuštění časovače
+            if (gameState.timerInterval) clearInterval(gameState.timerInterval);
+            gameState.timerInterval = setInterval(updateTimer, 100);
+        }
+
+        // Generování herní mřížky
+        function generateGrid() {
+            gameState.grid = [];
+            const totalCells = gameState.gridSize * gameState.gridSize;
+            const coloredCells = Math.floor(totalCells * 0.2);
+            
+            // Vytvoření pole s prázdnými buňkami
+            for (let i = 0; i < totalCells; i++) {
+                gameState.grid.push(null);
+            }
+
+            // Náhodné umístění barev
+            const usedIndices = new Set();
+            for (let i = 0; i < coloredCells; i++) {
+                let index;
+                do {
+                    index = Math.floor(Math.random() * totalCells);
+                } while (usedIndices.has(index));
+                usedIndices.add(index);
+                
+                const color = COLORS[Math.floor(Math.random() * COLORS.length)];
+                gameState.grid[index] = color;
+            }
+        }
+
+        // Vykreslení mřížky
+        function renderGrid() {
+            const gridEl = document.getElementById('gameGrid');
+            const config = DIFFICULTIES[gameState.difficulty];
+            
+            // Získání dostupného prostoru
+            const gridRect = gridEl.parentElement.getBoundingClientRect();
+            const headerHeight = 60; // horní panel
+            const footerHeight = 100; // šipky
+            const padding = 8;
+            
+            const availableWidth = gridRect.width - padding;
+            const availableHeight = window.innerHeight - headerHeight - footerHeight - padding;
+            
+            // Výpočet optimální velikosti buňky
+            const maxSize = Math.min(availableWidth, availableHeight);
+            const cellSize = Math.floor(maxSize / config.size);
+            
+            gridEl.style.gridTemplateColumns = `repeat(${config.size}, ${cellSize}px)`;
+            gridEl.style.gridTemplateRows = `repeat(${config.size}, ${cellSize}px)`;
+            
+            // Maximální šířka pro velké obrazovky
+            const maxWidth = Math.min(cellSize * config.size, window.innerWidth - 8);
+            gridEl.style.width = `${Math.min(maxWidth, cellSize * config.size)}px`;
+            gridEl.style.height = `${Math.min(maxWidth, cellSize * config.size)}px`;
+            
+            gridEl.innerHTML = '';
+            
+            for (let y = 0; y < config.size; y++) {
+                for (let x = 0; x < config.size; x++) {
+                    const index = y * config.size + x;
+                    const cell = document.createElement('div');
+                    cell.className = 'grid-cell';
+                    
+                    if (gameState.grid[index]) {
+                        cell.style.backgroundColor = gameState.grid[index].hex;
+                    } else {
+                        cell.style.backgroundColor = '#1f2937';
+                    }
+                    
+                    // Zvýraznění hráče
+                    if (x === gameState.playerPos.x && y === gameState.playerPos.y) {
+                        cell.classList.add('player');
+                        cell.style.position = 'relative';
+                    }
+                    
+                    gridEl.appendChild(cell);
+                }
+            }
+        }
+
+        // Aktualizace UI
+        function updateUI() {
+            const targetBox = document.getElementById('targetColorBox');
+            targetBox.style.backgroundColor = gameState.targetColor.hex;
+            targetBox.className = 'w-9 h-9 sm:w-10 sm:h-10 rounded-lg shadow-inner border-2 border-white';
+            
+            document.getElementById('roundInfo').textContent = `Kolo ${gameState.round}`;
+            
+            const timerEl = document.getElementById('timer');
+            timerEl.textContent = gameState.timeLeft.toFixed(1);
+            
+            if (gameState.timeLeft <= 5) {
+                timerEl.className = 'font-mono text-lg sm:text-xl font-bold text-red-500 animate-pulse';
+            } else if (gameState.timeLeft <= 10) {
+                timerEl.className = 'font-mono text-lg sm:text-xl font-bold text-orange-400';
+            } else {
+                timerEl.className = 'font-mono text-lg sm:text-xl font-bold text-yellow-400';
+            }
+        }
+
+        // Aktualizace časovače
+        function updateTimer() {
+            gameState.timeLeft -= 0.1;
+            if (gameState.timeLeft <= 0) {
+                gameState.timeLeft = 0;
+                gameOver();
+            } else {
+                updateUI();
+            }
+        }
+
+        // Pohyb hráče
+        function movePlayer(dx, dy) {
+            const newX = gameState.playerPos.x + dx;
+            const newY = gameState.playerPos.y + dy;
+            
+            // Kontrola hranic
+            if (newX < 0 || newX >= gameState.gridSize || 
+                newY < 0 || newY >= gameState.gridSize) {
+                return;
+            }
+            
+            gameState.playerPos = { x: newX, y: newY };
+            renderGrid();
+            
+            // Kontrola cíle
+            const index = newY * gameState.gridSize + newX;
+            if (gameState.grid[index] && 
+                gameState.grid[index].hex === gameState.targetColor.hex) {
+                roundComplete();
+            }
+        }
+
+        // Dokončení kola
+        function roundComplete() {
+            clearInterval(gameState.timerInterval);
+            
+            const timeUsed = DIFFICULTIES[gameState.difficulty].baseTime - 
+                            (DIFFICULTIES[gameState.difficulty].timeReduction * (gameState.round - 1)) - 
+                            gameState.timeLeft;
+            
+            if (timeUsed < gameState.currentBestTime) {
+                gameState.currentBestTime = timeUsed;
+            }
+            
+            gameState.round++;
+            
+            // Animace úspěchu
+            const gridEl = document.getElementById('gameGrid');
+            gridEl.classList.add('pulse-animation');
+            setTimeout(() => {
+                gridEl.classList.remove('pulse-animation');
+                initRound();
+            }, 250);
+        }
+
+        // Konec hry
+        function gameOver() {
+            clearInterval(gameState.timerInterval);
+            
+            const roundsCompleted = gameState.round - 1;
+            const difficultyNames = { easy: 'Lehká', medium: 'Střední', hard: 'Těžká' };
+            
+            // Aktualizace nejlepšího skóre
+            let isNewBest = false;
+            const currentBest = gameState.bestTimes[gameState.difficulty] || 0;
+            if (roundsCompleted > currentBest) {
+                gameState.bestTimes[gameState.difficulty] = roundsCompleted;
+                localStorage.setItem('pixelRunBestTimes', JSON.stringify(gameState.bestTimes));
+                isNewBest = true;
+            }
+            
+            document.getElementById('finalRounds').textContent = roundsCompleted;
+            document.getElementById('bestTime').textContent = gameState.currentBestTime < Infinity 
+                ? gameState.currentBestTime.toFixed(1) + 's' 
+                : '--';
+            document.getElementById('finalDifficulty').textContent = difficultyNames[gameState.difficulty];
+            
+            const newBestEl = document.getElementById('newBestScore');
+            newBestEl.classList.toggle('hidden', !isNewBest);
+            
+            document.getElementById('gameScreen').classList.add('hidden');
+            document.getElementById('gameOverScreen').classList.remove('hidden');
+        }
+
+        // Klávesová navigace
+        document.addEventListener('keydown', (e) => {
+            if (document.getElementById('gameScreen').classList.contains('hidden')) return;
+            
+            switch(e.key) {
+                case 'ArrowUp': movePlayer(0, -1); break;
+                case 'ArrowDown': movePlayer(0, 1); break;
+                case 'ArrowLeft': movePlayer(-1, 0); break;
+                case 'ArrowRight': movePlayer(1, 0); break;
+            }
+        });
+
+        // Přizpůsobení při změně velikosti okna
+        window.addEventListener('resize', () => {
+            if (!document.getElementById('gameScreen').classList.contains('hidden')) {
+                renderGrid();
+            }
+        });
+
+        // Inicializace
+        loadBestScores();
+    </script>
+</body>
+</html>

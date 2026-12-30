@@ -1,0 +1,571 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#000000" />
+  <title>Spike Run</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+  <style>
+    html, body { height: 100%; }
+    body { margin: 0; overflow: hidden; background: #000; }
+    /* Prevent browser gestures (scroll/zoom) for a game-like feel */
+    #game { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+    canvas { display: block; }
+    .crt { text-shadow: 0 0 12px rgba(255,255,255,.18); }
+  </style>
+</head>
+<body class="bg-black text-white">
+  <div id="game" class="fixed inset-0">
+    <canvas id="c" class="w-full h-full"></canvas>
+
+    <!-- HUD -->
+    <div class="pointer-events-none absolute left-0 right-0 top-0 p-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
+      <div class="mx-auto max-w-xl">
+        <div class="flex items-start justify-between gap-3">
+          <div class="rounded-xl border border-white/25 bg-black/45 px-3 py-2 backdrop-blur-sm">
+            <div class="text-[11px] uppercase tracking-widest text-white/70 crt">Spike Run</div>
+            <div class="mt-0.5 flex items-baseline gap-2">
+              <div class="text-2xl font-semibold tabular-nums crt"><span id="score">0</span></div>
+              <div class="text-xs text-white/70">m</div>
+            </div>
+          </div>
+          <div class="rounded-xl border border-white/25 bg-black/45 px-3 py-2 backdrop-blur-sm text-right">
+            <div class="text-[11px] uppercase tracking-widest text-white/70">Best</div>
+            <div class="text-lg font-semibold tabular-nums"><span id="best">0</span> <span class="text-xs font-normal text-white/70">m</span></div>
+          </div>
+        </div>
+
+        <div class="mt-2 flex items-center justify-between gap-3">
+          <div class="rounded-xl border border-white/15 bg-black/35 px-3 py-2 text-xs text-white/80">
+            Tap = skok • podrž = vyšší skok
+          </div>
+          <div class="w-44 rounded-xl border border-white/15 bg-black/35 px-3 py-2">
+            <div class="flex items-center justify-between text-[11px] uppercase tracking-widest text-white/65">
+              <span>Charge</span>
+              <span id="spd" class="tabular-nums">0</span>
+            </div>
+            <div class="mt-1 h-2 w-full rounded-full bg-white/10">
+              <div id="chargeBar" class="h-2 w-0 rounded-full bg-white"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Start hint / death flash -->
+    <div id="hint" class="pointer-events-none absolute inset-0 flex items-end justify-center p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+      <div class="max-w-md rounded-2xl border border-white/20 bg-black/55 px-4 py-3 text-center backdrop-blur-sm">
+        <div class="text-sm text-white/90">Klepni pro skok, podrž pro vyšší skok.</div>
+        <div class="mt-1 text-xs text-white/65">Vyhni se hrotům a jámám. Po smrti se hra okamžitě restartuje.</div>
+      </div>
+    </div>
+
+    <div id="flash" class="pointer-events-none absolute inset-0 hidden bg-red-500/20"></div>
+  </div>
+
+  <script>
+    (() => {
+      const canvas = document.getElementById('c');
+      const ctx = canvas.getContext('2d', { alpha: false });
+
+      const uiScore = document.getElementById('score');
+      const uiBest = document.getElementById('best');
+      const uiHint = document.getElementById('hint');
+      const uiFlash = document.getElementById('flash');
+      const uiCharge = document.getElementById('chargeBar');
+      const uiSpd = document.getElementById('spd');
+
+      const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+      const lerp = (a, b, t) => a + (b - a) * t;
+      const rand = (a, b) => a + Math.random() * (b - a);
+
+      let W = 0, H = 0, DPR = 1;
+      function resize() {
+        DPR = Math.max(1, Math.min(2.5, window.devicePixelRatio || 1));
+        W = Math.floor(canvas.clientWidth);
+        H = Math.floor(canvas.clientHeight);
+        canvas.width = Math.floor(W * DPR);
+        canvas.height = Math.floor(H * DPR);
+        ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+        reset(true);
+      }
+      window.addEventListener('resize', resize, { passive: true });
+
+      // Game state
+      let started = false;
+      let dead = false;
+      let tPrev = performance.now();
+
+      let bestMeters = Number(localStorage.getItem('spikeRunBest') || '0') || 0;
+      uiBest.textContent = bestMeters;
+
+      // World scaling
+      const S = () => Math.min(W, H);
+
+      const state = {
+        speed: 0,
+        accel: 0,
+        distancePx: 0,
+        obstacles: [],
+        spawnCooldown: 0,
+        lastSpawnType: null,
+        shake: 0,
+      };
+
+      const player = {
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+        vy: 0,
+        onGround: true,
+        coyote: 0,
+      };
+
+      // Input (tap/hold)
+      const input = {
+        down: false,
+        downAt: 0,
+        hold01: 0,
+      };
+
+      function setupScale() {
+        const s = S();
+        player.w = Math.round(s * 0.065);
+        player.h = Math.round(s * 0.065);
+        player.x = Math.round(W * 0.22);
+
+        // Physics tuned for a snappy mobile runner
+        physics.g = s * 4.0;              // px/s^2
+        physics.minJumpV = -(s * 1.25);   // px/s
+        physics.maxJumpV = -(s * 2.0);
+        physics.maxHoldMs = 420;
+        physics.coyoteMs = 90;
+
+        world.groundY = Math.round(H * 0.82);
+        world.groundThickness = Math.max(5, Math.round(s * 0.012));
+
+        state.speed = s * 0.75;
+        state.accel = s * 0.012; // speed increase over time
+      }
+
+      const physics = {
+        g: 2400,
+        minJumpV: -900,
+        maxJumpV: -1400,
+        maxHoldMs: 420,
+        coyoteMs: 90,
+      };
+
+      const world = {
+        groundY: 0,
+        groundThickness: 8,
+      };
+
+      function reset(fromResize = false) {
+        setupScale();
+
+        state.distancePx = 0;
+        state.obstacles = [];
+        state.spawnCooldown = 0.2;
+        state.lastSpawnType = null;
+        state.shake = 0;
+
+        player.y = world.groundY - player.h;
+        player.vy = 0;
+        player.onGround = true;
+        player.coyote = physics.coyoteMs;
+
+        input.down = false;
+        input.downAt = 0;
+        input.hold01 = 0;
+        uiCharge.style.width = '0%';
+
+        dead = false;
+        if (fromResize) {
+          // keep started state, but don't show hint aggressively on resize
+        } else {
+          uiHint.classList.toggle('hidden', started);
+        }
+      }
+
+      function meters() {
+        // Convert pixels to game meters; tuned to feel right
+        return Math.max(0, Math.floor(state.distancePx / (S() * 0.18)));
+      }
+
+      function setBest(m) {
+        if (m > bestMeters) {
+          bestMeters = m;
+          localStorage.setItem('spikeRunBest', String(bestMeters));
+          uiBest.textContent = bestMeters;
+        }
+      }
+
+      function aabb(ax, ay, aw, ah, bx, by, bw, bh) {
+        return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+      }
+
+      function groundAtPlayerX() {
+        const px = player.x + player.w * 0.5;
+        for (const o of state.obstacles) {
+          if (o.type !== 'pit') continue;
+          if (px >= o.x && px <= o.x + o.w) {
+            return H + 2000; // effectively no ground
+          }
+        }
+        return world.groundY;
+      }
+
+      function spawnObstacle() {
+        const s = S();
+        const x0 = W + rand(s * 0.2, s * 0.6);
+
+        // Avoid too many pits in a row
+        const r = Math.random();
+        let type;
+        if (state.lastSpawnType === 'pit') {
+          type = (r < 0.75) ? 'spike' : 'block';
+        } else {
+          if (r < 0.58) type = 'spike';
+          else if (r < 0.82) type = 'block';
+          else type = 'pit';
+        }
+
+        if (type === 'spike') {
+          const w = Math.round(s * rand(0.06, 0.09));
+          const h = Math.round(s * rand(0.055, 0.085));
+          state.obstacles.push({
+            type,
+            x: x0,
+            w,
+            h,
+            y: world.groundY - h,
+          });
+        } else if (type === 'block') {
+          const w = Math.round(s * rand(0.06, 0.10));
+          const h = Math.round(s * rand(0.06, 0.12));
+          state.obstacles.push({
+            type,
+            x: x0,
+            w,
+            h,
+            y: world.groundY - h,
+          });
+        } else {
+          const w = Math.round(s * rand(0.12, 0.22));
+          state.obstacles.push({
+            type,
+            x: x0,
+            w,
+          });
+        }
+
+        state.lastSpawnType = type;
+
+        // Gap in pixels -> convert to time based on current speed
+        const gapPx = rand(s * 0.34, s * 0.72) + (state.speed - s * 0.7) * 0.10;
+        state.spawnCooldown = clamp(gapPx / state.speed, 0.22, 0.95);
+      }
+
+      function die() {
+        if (dead) return;
+        dead = true;
+        state.shake = 1;
+
+        uiFlash.classList.remove('hidden');
+        setTimeout(() => uiFlash.classList.add('hidden'), 90);
+
+        const m = meters();
+        setBest(m);
+
+        // Immediate restart
+        setTimeout(() => {
+          reset(false);
+        }, 180);
+      }
+
+      function tryStart() {
+        if (!started) {
+          started = true;
+          uiHint.classList.add('hidden');
+          reset(true);
+        }
+      }
+
+      function releaseJump() {
+        if (dead) return;
+        const now = performance.now();
+        const held = clamp((now - input.downAt) / physics.maxHoldMs, 0, 1);
+        input.hold01 = held;
+        uiCharge.style.width = `${Math.round(held * 100)}%`;
+
+        // Allow a tiny coyote time
+        const canJump = player.onGround || player.coyote > 0;
+        if (canJump) {
+          const v = lerp(physics.minJumpV, physics.maxJumpV, held);
+          player.vy = v;
+          player.onGround = false;
+          player.coyote = 0;
+        }
+
+        input.down = false;
+        input.downAt = 0;
+        // Drain charge bar quickly for feedback
+        setTimeout(() => {
+          if (!input.down) uiCharge.style.width = '0%';
+        }, 120);
+      }
+
+      function onPointerDown(e) {
+        e.preventDefault?.();
+        tryStart();
+        if (dead) return;
+        if (input.down) return;
+        input.down = true;
+        input.downAt = performance.now();
+      }
+
+      function onPointerUp(e) {
+        e.preventDefault?.();
+        if (!started) return;
+        if (!input.down) return;
+        releaseJump();
+      }
+
+      canvas.addEventListener('pointerdown', onPointerDown);
+      window.addEventListener('pointerup', onPointerUp, { passive: false });
+      window.addEventListener('pointercancel', onPointerUp, { passive: false });
+
+      // Keyboard for desktop testing
+      window.addEventListener('keydown', (e) => {
+        if (e.code === 'Space' || e.code === 'ArrowUp') {
+          if (!input.down) {
+            tryStart();
+            input.down = true;
+            input.downAt = performance.now();
+          }
+          e.preventDefault();
+        }
+      });
+      window.addEventListener('keyup', (e) => {
+        if (e.code === 'Space' || e.code === 'ArrowUp') {
+          if (input.down) releaseJump();
+          e.preventDefault();
+        }
+      });
+
+      function update(dt) {
+        if (!started || dead) {
+          // still update charge UI if holding before start (edge case)
+          return;
+        }
+
+        // Increase speed gradually
+        state.speed += state.accel * dt;
+        const s = S();
+        state.speed = Math.min(state.speed, s * 2.1);
+
+        // Score
+        state.distancePx += state.speed * dt;
+
+        // Spawn
+        state.spawnCooldown -= dt;
+        if (state.spawnCooldown <= 0) spawnObstacle();
+
+        // Update obstacles positions
+        for (const o of state.obstacles) {
+          o.x -= state.speed * dt;
+        }
+        // Remove offscreen
+        state.obstacles = state.obstacles.filter(o => o.x + (o.w || 0) > -s * 0.3);
+
+        // Coyote time
+        if (player.onGround) player.coyote = physics.coyoteMs;
+        else player.coyote = Math.max(0, player.coyote - dt * 1000);
+
+        // Charge meter while holding
+        if (input.down) {
+          const held = clamp((performance.now() - input.downAt) / physics.maxHoldMs, 0, 1);
+          uiCharge.style.width = `${Math.round(held * 100)}%`;
+        }
+
+        // Physics
+        player.vy += physics.g * dt;
+        player.y += player.vy * dt;
+
+        const ground = groundAtPlayerX();
+        if (player.y + player.h >= ground) {
+          player.y = ground - player.h;
+          player.vy = 0;
+          player.onGround = true;
+        } else {
+          player.onGround = false;
+        }
+
+        // Pit fall death
+        if (player.y > H + player.h) {
+          die();
+          return;
+        }
+
+        // Collisions (spikes/blocks)
+        const pad = Math.max(2, Math.round(player.w * 0.14));
+        const px = player.x + pad;
+        const py = player.y + pad;
+        const pw = player.w - pad * 2;
+        const ph = player.h - pad * 2;
+
+        for (const o of state.obstacles) {
+          if (o.type === 'pit') continue;
+          if (aabb(px, py, pw, ph, o.x, o.y, o.w, o.h)) {
+            die();
+            return;
+          }
+        }
+
+        // UI
+        const m = meters();
+        uiScore.textContent = String(m);
+        uiSpd.textContent = String(Math.round(state.speed / (s * 0.18))); // rough "m/s"
+      }
+
+      function draw() {
+        // Background
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, W, H);
+
+        const s = S();
+
+        // Optional screen shake
+        if (state.shake > 0.0001) {
+          state.shake *= 0.86;
+        }
+        const sh = state.shake;
+        const ox = (Math.random() - 0.5) * sh * (s * 0.02);
+        const oy = (Math.random() - 0.5) * sh * (s * 0.02);
+
+        ctx.save();
+        ctx.translate(ox, oy);
+
+        // Ground baseline (with pits)
+        // Draw as segments: compute pit intervals on screen
+        const pits = state.obstacles.filter(o => o.type === 'pit').map(o => ({ x: o.x, w: o.w }));
+        pits.sort((a, b) => a.x - b.x);
+
+        const y = world.groundY;
+        ctx.fillStyle = '#fff';
+
+        // Ground segments left->right
+        let cur = 0;
+        for (const p of pits) {
+          const x1 = Math.max(0, p.x);
+          const x2 = Math.min(W, p.x + p.w);
+          if (x2 <= 0 || x1 >= W) continue;
+          if (x1 > cur) {
+            ctx.fillRect(cur, y, x1 - cur, world.groundThickness);
+          }
+          cur = Math.max(cur, x2);
+        }
+        if (cur < W) {
+          ctx.fillRect(cur, y, W - cur, world.groundThickness);
+        }
+
+        // Draw pit edges for clarity
+        ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+        ctx.lineWidth = Math.max(2, Math.round(s * 0.004));
+        for (const p of pits) {
+          const x1 = p.x;
+          const x2 = p.x + p.w;
+          if (x2 < -50 || x1 > W + 50) continue;
+          ctx.beginPath();
+          ctx.moveTo(x1, y);
+          ctx.lineTo(x1, y + world.groundThickness + s * 0.06);
+          ctx.moveTo(x2, y);
+          ctx.lineTo(x2, y + world.groundThickness + s * 0.06);
+          ctx.stroke();
+        }
+
+        // Obstacles (high contrast)
+        const red = '#ff0038';
+        const red2 = '#ff3a5f';
+
+        for (const o of state.obstacles) {
+          if (o.type === 'spike') {
+            // Triangle spike
+            ctx.fillStyle = red;
+            ctx.beginPath();
+            ctx.moveTo(o.x, world.groundY);
+            ctx.lineTo(o.x + o.w * 0.5, world.groundY - o.h);
+            ctx.lineTo(o.x + o.w, world.groundY);
+            ctx.closePath();
+            ctx.fill();
+
+            // Outline
+            ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+            ctx.lineWidth = Math.max(1, Math.round(s * 0.0025));
+            ctx.stroke();
+          } else if (o.type === 'block') {
+            ctx.fillStyle = red2;
+            ctx.fillRect(o.x, o.y, o.w, o.h);
+            ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+            ctx.lineWidth = Math.max(1, Math.round(s * 0.0025));
+            ctx.strokeRect(o.x, o.y, o.w, o.h);
+          } else {
+            // pit: drawn via ground segments
+          }
+        }
+
+        // Player
+        // Body
+        ctx.fillStyle = '#00e5ff';
+        ctx.fillRect(player.x, player.y, player.w, player.h);
+
+        // Face accent for motion direction
+        ctx.fillStyle = '#001015';
+        const eye = Math.max(2, Math.round(player.w * 0.12));
+        ctx.fillRect(player.x + Math.round(player.w * 0.68), player.y + Math.round(player.h * 0.22), eye, eye);
+
+        // Speed lines
+        const sp = clamp((state.speed / (s * 2.1)), 0, 1);
+        ctx.strokeStyle = `rgba(255,255,255,${0.12 + sp * 0.18})`;
+        ctx.lineWidth = Math.max(1, Math.round(s * 0.002));
+        const lines = 5;
+        for (let i = 0; i < lines; i++) {
+          const yy = player.y + rand(0, player.h);
+          const len = rand(s * 0.05, s * 0.14) * (0.4 + sp);
+          ctx.beginPath();
+          ctx.moveTo(player.x - rand(s * 0.05, s * 0.12), yy);
+          ctx.lineTo(player.x - rand(s * 0.05, s * 0.12) - len, yy);
+          ctx.stroke();
+        }
+
+        ctx.restore();
+
+        // Vignette
+        const g = ctx.createRadialGradient(W * 0.5, H * 0.5, s * 0.2, W * 0.5, H * 0.5, s * 0.9);
+        g.addColorStop(0, 'rgba(0,0,0,0)');
+        g.addColorStop(1, 'rgba(0,0,0,0.55)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, W, H);
+      }
+
+      function frame(now) {
+        const dt = clamp((now - tPrev) / 1000, 0, 0.033);
+        tPrev = now;
+
+        update(dt);
+        draw();
+        requestAnimationFrame(frame);
+      }
+
+      resize();
+      requestAnimationFrame(frame);
+
+      // Make sure the first touch doesn't select text/scroll
+      document.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+    })();
+  </script>
+</body>
+</html>
